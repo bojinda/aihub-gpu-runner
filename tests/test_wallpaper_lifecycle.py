@@ -200,6 +200,46 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.transport.submissions, 0)
         self.assertFalse(self.observer.current['running'])
 
+    def test_transient_history_transport_failure_finishes_without_replay(self):
+        self.target.execution_timeout = 5
+        original = self.transport.json
+        reads = []
+
+        def flaky(method, route, payload=None, timeout=5):
+            if method == 'GET' and route.startswith('/history/'):
+                reads.append(route)
+                if len(reads) == 1:
+                    raise Uncertain('backend_transport_or_response_failure')
+            return original(method, route, payload, timeout)
+
+        with patch.object(self.transport, 'json', side_effect=flaky):
+            job = self.submit(self.runner())
+
+        self.assertEqual(job['state'], 'success')
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(reads[0], reads[1])
+        self.assertEqual(self.transport.submissions, 1)
+        self.assertEqual(self.gate.snapshot()['owners'], {})
+        self.assertEqual(self.observer.actions, ['start', 'TERM'])
+
+    def test_persistent_history_transport_failure_expires_without_replay(self):
+        self.target.execution_timeout = .15
+        original = self.transport.json
+
+        def unavailable(method, route, payload=None, timeout=5):
+            if method == 'GET' and route.startswith('/history/'):
+                raise Uncertain('backend_transport_or_response_failure')
+            return original(method, route, payload, timeout)
+
+        with patch.object(self.transport, 'json', side_effect=unavailable):
+            job = self.submit(self.runner())
+
+        self.assertEqual(job['state'], 'reconciling')
+        self.assertEqual(job['error_code'], 'backend_deadline')
+        self.assertEqual(self.transport.submissions, 1)
+        self.assertEqual(self.observer.actions, ['start'])
+        self.held()
+
     def test_unknown_history_connection_error_waits_for_execution_deadline_then_fails_stopped(self):
         self.transport.history = 'uncertain'
         self.target.execution_timeout = .3

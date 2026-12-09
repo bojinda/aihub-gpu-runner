@@ -342,7 +342,18 @@ class ComfyBackend:
         progress("running", {"prompt_id": prompt_id, "target": self.target.name})
         while True:
             checkpoint()
-            execution = self.reconcile(prompt_id, deadline)
+            try:
+                execution = self.reconcile(prompt_id, deadline)
+            except Uncertain as exc:
+                # Re-observe the same submitted wallpaper prompt.
+                # Never replay submission or extend its deadline.
+                if (self.target.lifecycle != 'on_demand' or
+                        exc.code not in (
+                            'backend_transport_or_response_failure',
+                            'backend_deadline')):
+                    raise
+                time.sleep(min(1.0, remaining(deadline)))
+                continue
             if execution is not None:
                 return execution
             time.sleep(min(self.poll_interval, remaining(deadline)))
